@@ -66,6 +66,20 @@ async function loadCoin(m, v) {
 
 /* ---------- formatting (only real values) ---------- */
 const money = v => isNum(v) ? (v < 0 ? "-" : "") + "$" + Math.abs(v).toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}) : "—";
+const usdSigned = v => {
+  if (!isNum(v)) return "—";
+  const a = Math.abs(v), body = "$" + (a >= 100 ? Math.round(a).toLocaleString("en-US") : a.toLocaleString("en-US", {minimumFractionDigits: 2, maximumFractionDigits: 2}));
+  return (v >= 0 ? "+" : "-") + body;
+};
+const agoTs = ts => {
+  if (!isNum(ts)) return "unknown";
+  const sec = Math.max(0, Date.now() / 1000 - ts);
+  if (sec < 90) return "just now";
+  if (sec < 3600) return Math.floor(sec / 60) + "m ago";
+  if (sec < 86400) return Math.floor(sec / 3600) + "h ago";
+  return Math.floor(sec / 86400) + "d ago";
+};
+const brtShort = ts => isNum(ts) ? new Date(ts * 1000).toLocaleString("pt-BR", {timeZone: "America/Sao_Paulo", day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit"}) : "—";
 const compact = v => !isNum(v) ? "—" : v >= 1e6 ? "$" + (v / 1e6).toFixed(2) + "M" : v >= 1e3 ? "$" + (v / 1e3).toFixed(1) + "K" : "$" + v.toFixed(0);
 function price(v) {
   if (!isNum(v)) return "—";
@@ -365,12 +379,67 @@ function renderActivity(el) {
   const rows = S.activity.rows || [];
   el.innerHTML = `<div id="h-err">${errRow()}</div><div class="h1">Activity ${paperPill()}</div>` + (rows.length ? `<div class="list">${rows.map(actRow).join("")}</div>` : `<div class="emptybox">Nothing yet tonight</div>`);
 }
-const GROUPS = [["scanner", "Scanner"], ["analyst", "Analyst"], ["gate", "Analyst · gate"], ["social", "Analyst · social"], ["brain", "Brain"], ["executor", "Executor"], ["risk", "Risk"], ["browser", "Executor · browser"], ["desk", "Desk"]];
+const GROUPS = [["scanner", "Scanner"], ["analyst", "Analyst"], ["gate", "Analyst · gate"], ["social", "Analyst · social"], ["brain", "Brain"], ["executor", "Executor"], ["risk", "Risk"], ["browser", "Executor · browser"], ["copy_picks", "Copy picks · filters"], ["copy", "Copy on desk"], ["desk", "Desk"]];
+
+function copyPicksRoutineOk(hhmm) {
+  return ["03:30", "09:30", "15:30", "21:30"].includes(hhmm);
+}
+async function saveCopyPicks(patch) {
+  /* Plan B sends no setting from the app (no public API): the owner sends it on Telegram, the desk logs who=me. */
+  const [k, v] = Object.entries(patch)[0];
+  toast("Use Telegram: set " + k.replace(/\./g, " ") + " to " + v);
+  return false;
+}
+function copyPicksBlock(a) {
+  const lists = a.copyPicks || [];
+  const ev = a.copyPicksEvery || "off";
+  const tm = a.copyPicksTime || "21:30";
+  const freq = [["off", "Off"], ["24h", "Every 24h"], ["12h", "12h"], ["6h", "6h"]];
+  const compat = copyPicksRoutineOk(tm);
+  const note = !compat
+    ? "Horário diferente de 21:30 precisa de ajuste na rotina"
+    : (ev === "off" ? "Rotina desligada. Horário " + esc(tm) + " (03:30, 09:30, 15:30, 21:30)."
+                    : "A rotina dispara nos horários compatíveis com " + esc(tm) + " (03:30, 09:30, 15:30, 21:30).");
+  const freqRow = `<div class="list" id="copy-picks-controls"><div class="set"><div class="seg">${freq.map(([k, lab]) => `<button type="button" data-cp-every="${k}" class="${ev === k ? "on" : ""}">${lab}</button>`).join("")}</div>
+    <div class="top" style="margin-top:10px"><span>Time</span><input type="text" id="cp-time" value="${esc(tm)}" inputmode="numeric" placeholder="21:30" maxlength="5" aria-label="copy_picks.time" style="width:88px;text-align:center;background:var(--card2);color:#fff;border:0;border-radius:8px;padding:6px 8px;font:15px var(--textf)"></div>
+    <div class="note" id="cp-note">${note}</div></div></div>`;
+  if (!lists.length) return freqRow + `<div class="emptybox">No copy picks list yet</div>`;
+  const tr = lists[0].traders || [];
+  const onN = tr.filter(t => t.copy_on_desk).length, mx = a.copyMax || 2;
+  const copyNote = `<div class="note" id="copy-note" style="padding:0 4px 8px">Copy on desk · off by default · ${onN}/${mx} on · ${a.copySizeFactor === 0.5 || a.copySizeFactor == null ? "half" : esc(String(a.copySizeFactor)) + "×"} size · ${esc(String(a.copyDelayS ?? 30))} s after them · own stop -${esc(String(a.copyStopPct ?? 25))}%</div>`;
+  const cards = copyNote + tr.map(copyPicksCard).join("");
+  const hist = lists.map((l, i) => {
+    const names = (l.traders || []).map(t => t.handle).join(", ") || "—";
+    return `<div class="row"><div class="mid"><div class="t">${i === 0 ? "Today" : brtShort(l.ts)}</div><div class="st">${esc(names)}</div></div></div>`;
+  }).join("");
+  return freqRow + cards + (lists.length ? `<div class="group">Last ${lists.length} list${lists.length === 1 ? "" : "s"}</div><div class="list">${hist}</div>` : "");
+}
+function copyPicksCard(t) {
+  const buy = t.last_buy || null;
+  const label = buy ? (buy.label || buy.symbol || buy.name || "coin") : "none in the last 25 swaps";
+  const at = buy && buy.mcap_text ? " at " + buy.mcap_text : "";
+  let buyRow;
+  if (!buy || !buy.mint) buyRow = `<div class="st">last buy: ${esc(label)}</div>`;
+  else if (t.last_buy_url) buyRow = `<a class="st" href="${esc(t.last_buy_url)}" target="_blank" rel="noopener noreferrer" style="color:#fff">last buy: ${esc(label)}${esc(at)}</a>`;
+  else buyRow = `<div class="st">last buy: ${esc(label)}${esc(at)}${t.open_fomo_url ? ` · <a href="${esc(t.open_fomo_url)}" target="_blank" rel="noopener noreferrer">Open FOMO</a>` : ""}</div>`;
+  const profile = t.profile_url ? `<a class="btn fill" href="${esc(t.profile_url)}" target="_blank" rel="noopener noreferrer">Profile</a>` : "";
+  return `<div class="fcard">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:12px">
+      <div class="t">${esc(t.handle || "")}</div>
+      <div style="display:flex;align-items:center;gap:8px"><span class="st" style="white-space:nowrap">Copy on desk</span>
+      <button type="button" class="switch${t.copy_on_desk ? " on" : ""}" role="switch" aria-checked="${t.copy_on_desk ? "true" : "false"}" aria-label="Copy on desk ${esc(t.handle || "")}" data-copy-id="${esc(t.id || "")}" data-copy-handle="${esc(t.handle || "")}" style="border:0"></button></div>
+    </div>
+    <div style="margin:8px 0 6px"><span class="up num">7d ${esc(usdSigned(t.pnl_7d))}</span> <span class="up num" style="margin-left:10px">30d ${esc(usdSigned(t.pnl_30d))}</span></div>
+    <div class="st">${isNum(t.trades) ? t.trades : "—"} trades · last trade ${esc(agoTs(t.last_trade_ts))}</div>
+    <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-top:10px">${profile}${buyRow}</div>
+  </div>`;
+}
+
 function renderAccount(el) {
   const a = S.account, st = S.state;
   if (!st || !a) { el.innerHTML = skeletonList("Account"); return; }
   const sets = S.settings?.settings || [];
-  const groups = GROUPS.map(([p, label]) => [p, label, sets.filter(s => s.key.startsWith(p + "."))]).filter(g => g[2].length);
+  const groups = GROUPS.map(([p, label]) => [p, label, sets.filter(s => s.key.startsWith(p + ".") && s.key !== "copy_picks.every" && s.key !== "copy_picks.time")]).filter(g => g[2].length);
   const other = sets.filter(s => !GROUPS.some(([p]) => s.key.startsWith(p + ".")));
   if (other.length) groups.push(["other", "Other", other]);
   el.innerHTML = `<div id="h-err">${errRow()}</div><div class="h1">Account ${paperPill()}</div>
@@ -387,7 +456,7 @@ function renderAccount(el) {
     <div class="row"><div class="mid"><div class="t">Send test push</div><div class="st">Send "status" on Telegram · the desk answers there</div></div><button class="btn fill off">Send</button></div>
     <div class="row"><div class="mid"><div class="t">Watch in Grok Bot</div><div class="st">Opens your own computer preview · not available on plan B</div></div><button class="btn fill off">Open</button></div></div>
   <div class="group">Copy picks</div>
-  <div class="list"><div class="set"><div class="seg">${["Off", "Every 24h", "12h", "6h"].map((x, i) => `<button class="${i === 0 ? "on" : ""}" disabled>${x}</button>`).join("")}</div><div class="note">Chapter 3 prompt · not built yet ("picks" on Telegram says so)</div></div></div>
+  <div id="copy-picks">${copyPicksBlock(a)}</div>
   ${groups.map(([p, label, list]) => `<div class="group" id="g-${p}">${label}</div><div class="list">${list.map(setRow).join("")}<div class="note" style="padding:0 14px 10px">Telegram: set ${esc(list[0].key.split(".")[0])} ${esc(setLabel(list[0]))} to &lt;value&gt;</div></div>`).join("") || (S.settings ? "" : '<div class="sk" style="height:200px;border-radius:16px"></div>')}
   ${S.settings ? changesBlock() : ""}
   <div class="note" style="margin-bottom:24px">Settings are read-only here on plan B. Change one on Telegram: set &lt;setting&gt; to &lt;value&gt; (e.g. set stop to -20%).</div>`;
@@ -396,6 +465,35 @@ function renderAccount(el) {
     try { await navigator.clipboard.writeText(a.signup); toast("Link copied"); } catch (e) { toast("Copy failed"); }
   };
   if (pendingScroll) { const g = $("#g-" + pendingScroll); pendingScroll = null; if (g) g.scrollIntoView(); }
+  wireCopyPicksControls(a);
+}
+async function saveCopySwitch(t, on) {
+  /* Plan B sends no switch from the app (no public API): Telegram "copy <handle> on|off" (max refusal also there). */
+  toast("Use Telegram: copy " + t.handle + (on ? " on" : " off"));
+  return false;
+}
+function wireCopyPicksControls(a) {
+  const tr = (a.copyPicks && a.copyPicks[0] && a.copyPicks[0].traders) || [];
+  document.querySelectorAll("[data-copy-id]").forEach(b => b.onclick = async () => {
+    const t = tr.find(x => String(x.id) === b.dataset.copyId); if (!t) return;
+    const on = !t.copy_on_desk, mx = a.copyMax || 2;
+    const others = tr.filter(x => x.copy_on_desk && x !== t).map(x => x.handle);
+    if (on && others.length >= mx) { toast(`Copy refused: ${others.length} traders already on copy (${others.join(", ")}). Max is ${mx}. Turn one off first.`); return; }
+    if (await saveCopySwitch(t, on)) { t.copy_on_desk = on; render(); }
+  });
+  document.querySelectorAll("[data-cp-every]").forEach(b => b.onclick = async () => {
+    const v = b.dataset.cpEvery;
+    if (v === (a.copyPicksEvery || "off")) return;
+    if (await saveCopyPicks({"copy_picks.every": v})) { a.copyPicksEvery = v; render(); }
+  });
+  const inp = $("#cp-time");
+  if (inp) inp.onchange = async () => {
+    const v = inp.value;
+    if (!v || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) { toast("Time must be HH:MM"); inp.value = a.copyPicksTime || "21:30"; return; }
+    if (v === (a.copyPicksTime || "21:30")) return;
+    if (await saveCopyPicks({"copy_picks.time": v})) { a.copyPicksTime = v; render(); }
+    else { inp.value = a.copyPicksTime || "21:30"; }
+  };
 }
 let pendingScroll = null;
 function setLabel(s) { return s.key.split(".").slice(1).join(" ").replace(/_/g, " "); }
@@ -403,7 +501,7 @@ function fmtSet(s, v) {
   if (typeof v === "boolean") return v ? "on" : "off";
   if (Array.isArray(v)) return v.join(", ") || "none";
   if (s.key === "desk.withdraw_address") return v ? "set" : "not set";
-  if (s.key === "risk.stop_pct" && isNum(v)) return "-" + v + "%";
+  if ((s.key === "risk.stop_pct" || s.key === "copy.stop_pct") && isNum(v)) return "-" + v + "%";
   return v === "" || v == null ? "—" : String(v);
 }
 function setRow(s) {
@@ -419,7 +517,7 @@ function changesBlock() {
   if (!ch.length) return `<div class="group">Recent changes</div><div class="emptybox">No changes yet</div>`;
   const f = x => Array.isArray(x) ? x.join(", ") : typeof x === "boolean" ? (x ? "on" : "off") : x === "" || x == null ? "—" : String(x);
   return `<div class="group">Recent changes</div><div class="list">${ch.map(c => `<div class="row"><div class="mid"><div class="t">${esc(c.key.replace(".", " · ").replace(/_/g, " "))}</div>
-    <div class="st num">${esc(f(c.old))} → ${esc(f(c.new))} · ${esc(c.who)} · ${new Date(c.ts * 1000).toLocaleString("en-GB", {day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"})}</div></div></div>`).join("")}</div>`;
+    <div class="st num">${esc(f(c.old))} → ${esc(f(c.new))} · ${esc(c.who)}${c.note ? " · " + esc(c.note) : ""} · ${new Date(c.ts * 1000).toLocaleString("en-GB", {day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit"})}</div></div></div>`).join("")}</div>`;
 }
 
 function renderCoin(el, m) {
@@ -541,7 +639,7 @@ document.addEventListener("click", e => {
   if (t.dataset.settings) { pendingScroll = ({scanner: "scanner", analyst: "analyst", brain: "brain", executor: "executor", risk: "risk"})[t.dataset.settings]; return go("account"); }
   if (t.dataset.push) return push(t.dataset.push, t.dataset.m);
 });
-function toast(t) { const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), 1800); }
+function toast(t) { const d = document.createElement("div"); d.className = "toast"; d.textContent = t; document.body.appendChild(d); setTimeout(() => d.remove(), Math.max(1800, String(t).length * 45)); }
 setInterval(() => {   // error-row countdown + live label age, once a second
   if (S.state && !failing && stale()) failing = true;
   const e = $("#err"); if (e) e.outerHTML = errRow(); else if (failing && $("#h-err")) $("#h-err").innerHTML = errRow();
