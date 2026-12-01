@@ -1,0 +1,22 @@
+name: pages
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions: { contents: read, pages: write, id-token: write }
+concurrency: { group: pages, cancel-in-progress: true }
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment: { name: github-pages, url: "https://alvesssss123.github.io/desk/" }
+    steps:
+      - uses: actions/checkout@v5
+      - run: rm -rf .git .github
+      - uses: actions/upload-pages-artifact@v5
+        with: { path: . }
+      - id: d
+        uses: actions/deploy-pages@v5
+        continue-on-error: true   # GitHub-side flake (~1 in 12): "No artifacts named github-pages"
+      - if: steps.d.outcome == 'failure'
+        run: sleep 8
+      - if: steps.d.outcome == 'failure'
+        uses: actions/deploy-pages@v5
